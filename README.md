@@ -1,10 +1,11 @@
 # 🔥 Vatra – the local brain for Home Assistant
 
 [![Open your Home Assistant instance and show the add app repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FRazvanR1%2FVatra)
-![Version](https://img.shields.io/badge/version-2.7.0-blue)
+![Version](https://img.shields.io/badge/version-2.11.3-blue)
 ![Supports amd64](https://img.shields.io/badge/amd64-yes-green)
 ![Supports aarch64](https://img.shields.io/badge/aarch64-yes-green)
 ![Local only](https://img.shields.io/badge/cloud-none-success)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz)
 [![Installs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FRazvanR1%2FVatra%2Fstats%2Fbadge-installs.json)](https://analytics.home-assistant.io/addons)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/razvanr1)
 
@@ -37,7 +38,9 @@ Everything runs on your hardware. The AI part (Ollama) is optional and only used
 | 🧹 **Clean up** | Finds devices that have had no value for over a week (sold devices, deleted containers, abandoned integrations) — checked against your history — and offers to disable their entities. Nothing is deleted; Undo enables them again. |
 | 📡 **Vatra entities in HA** | Through your MQTT broker (e.g. Mosquitto): `sensor.vatra_active_alerts`, `sensor.vatra_pending_approvals`, `binary_sensor.vatra_problem`, `sensor.vatra_last_alert`, `sensor.vatra_cleanup`… for dashboards and automations. |
 | 🖥️ **Sidebar panel** | Home, Approvals, Habits, Unusual, Agents, Jarvis, Log (with Undo) and a **Setup guide**: it finds your phones, people and AI server by itself – no YAML needed. |
-| 🌍 **Multilingual** | English and Romanian, Hungarian in progress. Follows your Home Assistant language automatically; the panel has a language switch. A new language is one file – see [TRANSLATING.md](TRANSLATING.md). |
+| 🧾 **Real costs** | What each device cost in any period (or an invoice's exact period), at the price read from your invoices in Paperless-ngx; gas from the E·ON România integration. |
+| 🎛 **Mode monitor** | Watches the modes of systems you built yourself (heating eco / hybrid / gas, a heat pump, the alarm) without touching them: time in each mode, and an alert when a mode flaps or gets stuck. |
+| 🌍 **Multilingual** | English, Romanian, Hungarian and Spanish. Follows your Home Assistant language automatically; the panel has a language switch. A new language is one file – see [TRANSLATING.md](TRANSLATING.md). |
 
 ### Screenshots
 
@@ -105,8 +108,9 @@ minutes instead of weeks. Habits keep improving as more days accumulate.
 
 Talk to Jarvis from the Home Assistant app, a watch or a voice satellite:
 
-1. **HACS → ⋮ → Custom repositories** → add `https://github.com/RazvanR1/Vatra`, category **Integration**, and
-   download **Vatra (voice / Assist)**. Restart Home Assistant.
+1. In **HACS**, search for **Vatra** and download **Vatra (voice / Assist)** – it's in the default HACS list.
+   [![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=RazvanR1&repository=Vatra&category=integration)
+   Restart Home Assistant.
 2. **Settings → Devices & services**: *Vatra* is discovered by itself – press **Configure**.
 3. **Settings → Voice assistants** → your assistant → **Conversation agent: Vatra Jarvis**.
 
@@ -118,7 +122,7 @@ Vatra panel → **Setup → Voice (Assist)**.
 
 | Option | Default | What it does |
 |---|---|---|
-| `language` | `auto` | `auto` follows Home Assistant when Vatra has that language (English otherwise), or force `en` / `ro` / `hu`. |
+| `language` | `auto` | `auto` follows Home Assistant when Vatra has that language (English otherwise), or force `en` / `ro` / `hu` / `es`. |
 | `site_context` | — | A few sentences about your home (who lives there, schedule, heating…). Given to the AI agents and Jarvis. |
 | `notify_services` | `[]` | Where alerts and approval requests go. Buttons work with `mobile_app_*`. |
 | `learning.persons` | `[]` | Used for "only when someone is home" conditions and presence-aware checks. |
@@ -147,7 +151,7 @@ The full list with explanations is in the add-on's **Documentation** tab ([DOCS.
 
 ## Current limitations
 
-- Languages: English and Romanian, Hungarian in progress. Want another one? It's one file per
+- Languages: English, Romanian, Hungarian and Spanish. Want another one? It's one file per
   language — see [TRANSLATING.md](TRANSLATING.md). PRs welcome.
 - Small local models can misread data. That is why agents only make observations by default and
   everything that touches a device goes through approval.
