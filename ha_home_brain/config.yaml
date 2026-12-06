@@ -1,5 +1,5 @@
 name: Vatra
-version: "2.7.0"
+version: "2.11.3"
 slug: ha_home_brain
 description: Vatra – the local brain for Home Assistant
 url: https://github.com/RazvanR1/Vatra
@@ -25,6 +25,12 @@ options:
   site_context: ""
   notify_services: []
   ntfy_url: ""
+  modes:
+    entities: []
+    alerts: true
+  costs:
+    paperless_url: ""
+    paperless_token: ""
   notifications:
     mode: smart
     quiet_hours: "22-7"
@@ -46,6 +52,8 @@ options:
     history_import_days: 10
     min_support_days: 4
     min_confidence: 0.6
+    proposals: notify
+    ignore_users: []
     propose_automations: true
     max_proposals_per_day: 2
   unusual:
@@ -111,14 +119,24 @@ options:
       - script
     max_entities: 150
     num_ctx: 8192
+    agents_pause_minutes: 10
+    extra_body: ""
+    json_mode: true
 schema:
-  language: list(auto|en|ro|it|hu)
+  language: list(auto|en|ro|it|hu|es)
   log_level: list(debug|info|warning|error)
   time_zone: str
   site_context: str?
   notify_services:
     - str
   ntfy_url: str?
+  costs:
+    paperless_url: str?
+    paperless_token: password?
+  modes:
+    entities:
+      - str?
+    alerts: bool?
   notifications:
     mode: list(smart|all|critical_only)
     quiet_hours: str
@@ -142,6 +160,9 @@ schema:
     history_import_days: int(1,60)
     min_support_days: int(2,30)
     min_confidence: float(0.3,1)
+    proposals: list(notify|panel|off)?
+    ignore_users:
+      - str?
     propose_automations: bool
     max_proposals_per_day: int(0,20)
   unusual:
@@ -204,3 +225,6 @@ schema:
       - str
     max_entities: int(20,2000)
     num_ctx: int(2048,131072)
+    agents_pause_minutes: int(0,120)?
+    extra_body: str?
+    json_mode: bool?

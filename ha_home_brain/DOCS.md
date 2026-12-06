@@ -34,7 +34,7 @@ The advanced options stay in the Configuration tab.
 ## Language
 
 `language: auto` (default) follows Home Assistant when Vatra has that language, English otherwise.
-Set `en`, `ro` or `hu` to force one (Hungarian is being translated; missing texts show in English).
+Set `en`, `ro`, `hu` or `es` to force one.
 This decides notifications, the evening digest, approval buttons and the language of the AI agents.
 The panel starts in the same language and has a language switch, remembered per browser/phone. Jarvis answers in the language you write to it.
 
@@ -49,6 +49,14 @@ The panel starts in the same language and has a language switch, remembered per 
 - Strong habits are sent to your phone (at most `max_proposals_per_day`) with **Create** /
   **Not a habit**. The rest are in the *Habits* tab.
 - Created automations have the id `home_brain_…` and can be undone from the *Log*.
+- **Not a habit:** something that changes at exactly the same time every day (a device schedule,
+  Node-RED, another system) or after exactly the same delay – a person never does that. Changes made by
+  Home Assistant system users are ignored too; add the user an AI agent or a script logs in with to
+  `learning.ignore_users`.
+- **Never for this device** removes a device from habit learning (you can include it again from the
+  *Habits* tab).
+- **Habit suggestions** (Setup, or `learning.proposals`): `notify` (default), `panel` – only in the
+  *Habits* tab, no notifications – or `off` if you write your own automations.
 
 ## Unusual (no device lists)
 
@@ -94,7 +102,7 @@ Tapping a notification opens the Vatra panel; if requests are waiting, it opens 
 ## Voice (Assist)
 
 Jarvis can answer by voice through Home Assistant Assist. Install the small **Vatra (voice / Assist)** integration
-from HACS (custom repository `https://github.com/RazvanR1/Vatra`, category Integration), restart Home Assistant,
+from HACS (search for **Vatra**; it's in the default HACS list), restart Home Assistant,
 confirm the discovered **Vatra** in Settings → Devices & services, then choose **Vatra Jarvis** as the conversation
 agent in Settings → Voice assistants. Details and the manual address/code: panel → Setup → Voice (Assist).
 
@@ -108,6 +116,39 @@ Vacation mode turns on by itself when **all people** (`learning.persons`) have b
 
 **I'm back** turns it off; it goes back to automatic as soon as someone is home. Also available as
 `binary_sensor.vatra_vacation` (MQTT).
+
+## Ignoring a device
+A device that is unplugged most of the time (a sous-vide) or simply glitchy: press **Ignore this device**
+on its alert in the panel. Vatra stops offline and unusual alerts and clean-up proposals for the whole
+device. Ignored devices are listed in Setup, where you can include them again. For patterns, `guard.ignore`
+and `unusual.ignore` accept wildcards, e.g. `"*sous_vide*"`.
+
+## Mode monitor
+For systems you built yourself – heating with eco / hybrid / gas / boost modes, a heat pump mode, an
+alarm mode. Pick the entities in **Setup → 6** (or `modes.entities`). Vatra only **watches** them, it
+never changes them:
+- time spent in each mode today and in the last 7 days (*Home* tab, weekly report, Jarvis);
+- an alert when a mode switches much more often than usual in the last hour (a threshold or a sensor
+  bouncing), or when a mode lasts 1.5× longer than its longest run in the last two weeks.
+
+Statistics come from Home Assistant's history, so they are there from the first start; alerts start
+after 3 days of history. `modes.alerts: false` keeps only the statistics.
+
+## Costs
+The *Costs* tab shows what each device cost in any period you pick – this month, last month, or the exact
+period of an invoice – at the price on your **real invoices**:
+- **Electricity:** Vatra reads your utility invoices from **Paperless-ngx** (Setup → 7: URL and API token).
+  Billing period, kWh and the amount with VAT (without old balances or penalties) are read from the OCR text;
+  Romanian layouts like Hidroelectrica by rules, others by the AI if you configured one.
+- **Gas:** from the **E·ON România** integration – billed amounts and monthly m³, averaged over the last
+  12 invoices (with a consumption agreement single months are estimates).
+- **Consumption** comes from the devices in Home Assistant's Energy dashboard. When you pick an invoice's
+  period, Vatra also shows how much of the invoiced kWh your measured devices explain.
+- **This month:** cost so far and an estimate for the whole month (Costs tab, weekly report), also as sensors
+  for your dashboards: *Cost this month*, *Cost estimate this month*, *Electricity price*, *Gas price*.
+- **New invoice:** when a new electricity invoice appears in Paperless you get a notification with the amount,
+  kWh, the change per day and per kWh against the previous invoice, and the device that used most.
+- **Jarvis** knows all this: "how much did the server cost this month?", "what will this month cost?".
 
 ## Weekly report
 
@@ -163,10 +204,21 @@ assistant:
   # Cloud (optional, needs an API key): OpenAI https://api.openai.com/v1 · Claude https://api.anthropic.com/v1
   model: "qwen3.5:9b"
   num_ctx: 8192        # Ollama: same as the Ollama integration in HA, so the model isn't reloaded
+  # extra_body: '{"chat_template_kwargs": {"enable_thinking": false}}'   # OpenAI type: thinking models answer faster
 agents:
   agents_interval_hours: 6
   quiet_hours: "23-7"  # agents don't run noisy analyses at night
 ```
+
+## Faster answers with local AI servers
+Jarvis's request is built so the AI server can reuse its prompt cache: instructions, Vatra's notes and the
+house state come first (devices in fixed positions, measurements last), the conversation and the question
+after. Between two questions only the values that changed differ.
+- Servers that reuse any common prefix (Ollama, llama.cpp, vLLM) need nothing.
+- **Strata** resumes only from a held checkpoint: set `assistant.extra_body` to
+  `{"strata_prefix": {"tokens": 2000}}` (thanks @anilv26 – 9.7 s → 5.6 s).
+- If your server fails or skips its cache when `response_format` is set, turn off `assistant.json_mode`.
+- Background agents wait while you talk to Jarvis (`assistant.agents_pause_minutes`).
 
 ## Security
 
