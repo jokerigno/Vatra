@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import time
 import logging
 
 from .i18n import t
@@ -21,6 +22,9 @@ class Assistant:
     def __init__(self, ha, llm, cfg: dict, approvals=None, site: str = "", extra_context=None) -> None:
         self.ha = ha
         self.llm = llm
+        self.context = None        # HomeContext: leaves diagnostic / hidden entities out of the prompt
+        self.last_ask = 0.0        # background agents wait while a conversation is going on
+        self.last_prompt_chars = 0
         self.approvals = approvals
         self.site = site
         self.extra_context = extra_context  # funcție -> text (obiceiuri, alerte, observații)
@@ -39,6 +43,8 @@ class Assistant:
     def _relevant(self, eid: str, st: dict) -> bool:
         if any(fnmatch.fnmatch(eid, p) for p in NOISE):
             return False
+        if self.context is not None and eid in getattr(self.context, "secondary", ()):
+            return False
         if st.get("state") in ("unavailable", "unknown"):
             return False
         domain = eid.split(".", 1)[0]
@@ -56,32 +62,57 @@ class Assistant:
         order = {"person": 0, "climate": 1, "light": 2, "binary_sensor": 3, "sensor": 4}
         items = sorted(((e, s) for e, s in self.ha.states.items() if self._relevant(e, s)),
                        key=lambda x: (order.get(x[0].split(".")[0], 5), x[0]))
-        lines, size = [], 0
+        picked, size = [], 0
         for eid, st in items[: self.max_entities]:
             a = st.get("attributes", {})
             extra = f" {a['unit_of_measurement']}" if "unit_of_measurement" in a else ""
             if eid.startswith("climate."):
-                extra = f" (setat {a.get('temperature')}, actual {a.get('current_temperature')})"
+                extra = f" (target {a.get('temperature')}, current {a.get('current_temperature')})"
             line = f"{eid} | {a.get('friendly_name', eid)} | {st.get('state')}{extra}"
             if size + len(line) > budget:
                 break
-            lines.append(line)
+            picked.append((self._volatile(eid, st), eid, line))
             size += len(line) + 1
+        # Prompt cache: every entity keeps a fixed position (by entity_id) and the ones whose value
+        # moves all the time (measurements, thermostats) come last. Between two questions the text
+        # only changes where a value changed – the long stable head is reused by the AI server.
+        lines = [line for _, _, line in sorted(picked)]
         return "\n".join(lines)
+
+    @staticmethod
+    def _volatile(eid: str, st: dict) -> int:
+        domain = eid.split(".", 1)[0]
+        if domain in ("climate", "weather", "sun", "media_player", "water_heater"):
+            return 1
+        if domain in ("sensor", "number", "input_number"):
+            try:
+                float(st.get("state"))
+                return 1
+            except (TypeError, ValueError):
+                return 0
+        return 0
 
     async def ask(self, question: str, history: list[dict] | None = None, voice: bool = False) -> dict:
         if not self.enabled:
             return {"reply": t("jarvis.off"), "actions": []}
-        ctx = t("jarvis.state") + "\n" + self.house_context()
-        if self.extra_context:
+        self.last_ask = time.time()
+        ctx = ""
+        if self.extra_context:  # changes rarely: before the house state, to stay in the cached prefix
             more = self.extra_context()
             if more:
-                ctx += "\n\n" + t("jarvis.observed") + "\n" + more[:1500]
+                ctx = t("jarvis.observed") + "\n" + more[:2500] + "\n\n"
+        ctx += t("jarvis.state") + "\n" + self.house_context()
         system = t("jarvis.prompt", site=self.site or t("agent.default_site"))
+        self.last_prompt_chars = len(system) + len(ctx)
+        log.debug("Jarvis prompt: %d + %d characters", len(system), len(ctx))
         if voice:
             system += "\n\n" + t("jarvis.voice")
+        # Prompt cache: instructions, then Vatra's notes, then the house state (stable part first), all
+        # in the system message; the conversation history and the question come after. In a continuing
+        # chat the whole head stays the same, and only what changed in the house differs.
         messages = [{"role": "system", "content": system + "\n\n" + ctx},
-                    *(history or [])[-6:], {"role": "user", "content": question}]
+                    *(history or [])[-6:],
+                    {"role": "user", "content": question}]
         try:
             data, raw = await self.llm.chat_json(messages, timeout=120)
         except Exception as err:  # noqa: BLE001

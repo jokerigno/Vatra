@@ -46,6 +46,8 @@ class HomeContext:
         self.device_entities: dict[str, list[str]] = defaultdict(list)
         self.entity_platform: dict[str, str] = {}
         self.device_name: dict[str, str] = {}
+        self.ignored: set[str] = set()
+        self.secondary: set[str] = set()   # diagnostic / config / hidden entities
 
     # ---------- registru ----------
     async def refresh(self) -> None:
@@ -65,6 +67,8 @@ class HomeContext:
     def load(self, entries: list[dict], devices: list[dict] | None = None) -> None:
         self.entity_device.clear()
         self.entity_platform.clear()
+        self.secondary = {e["entity_id"] for e in entries
+                          if e.get("entity_id") and (e.get("entity_category") or e.get("hidden_by") or e.get("hidden"))}
         self.device_entities = defaultdict(list)
         for e in entries:
             eid, dev = e.get("entity_id"), e.get("device_id")
@@ -76,6 +80,11 @@ class HomeContext:
         if devices is not None:
             self.device_name = {d["id"]: (d.get("name_by_user") or d.get("name") or "")
                                 for d in devices if d.get("id")}
+
+    # "Ignore this device": a sous-vide that is unplugged most of the time, a glitchy Echo…
+    # self.ignored holds group keys: "device:<id>", "platform:<p>", "entity:<eid>"
+    def is_ignored(self, eid: str) -> bool:
+        return bool(self.ignored) and (self.group_of(eid)[0] in self.ignored or f"entity:{eid}" in self.ignored)
 
     def group_of(self, eid: str) -> tuple[str, str]:
         """(cheie, nume) pentru gruparea alertelor: dispozitivul entității, altfel integrarea, altfel ea însăși."""

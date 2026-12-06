@@ -160,7 +160,9 @@ async def setup(monkeypatch):
                  "action": {"domain": "climate", "service": "set_temperature",
                             "entity_id": "climate.ac_living", "data": {"temperature": 35}}}]}
             return web.json_response({"message": {"role": "assistant", "content": json.dumps(content)}})
+        # the house state is in the system message (cached head); the question comes last, alone
         assert "light.living" in body["messages"][0]["content"]
+        assert "light.living" not in body["messages"][-1]["content"]
         if "aprinde" in q:
             content = {"reply": "Aprind lumina.", "actions": [
                 {"domain": "light", "service": "turn_on", "entity_id": "light.living"},
@@ -335,13 +337,33 @@ async def test_habit_approved_from_phone_creates_automation_and_undo(setup):
     rid = await brain.propose(h.id)
     push = [c for c in fake.calls if c["domain"] == "notify"][-1]
     actions = push["service_data"]["data"]["actions"]
-    assert [a["title"] for a in actions] == ["Creează", "Nu e obicei"]
+    assert [a["title"] for a in actions][:2] == ["Creează", "Nu e obicei"]
     await fake.fire("mobile_app_notification_action", {"action": actions[0]["action"]})
     await wait_for(lambda: "home_brain_abc123" in fake.saved_automations)
     auto = fake.saved_automations["home_brain_abc123"]
     assert auto["triggers"] == [{"trigger": "time", "at": "18:30:00"}]
     await wait_for(lambda: brain.store.item("habit", "abc123")["status"] == "created")
     assert brain.store.item("approval", rid)["status"] == "done"
+
+
+async def test_never_for_this_device_and_habits_off(setup):
+    fake, brain = setup
+    from app.habits import Habit
+    for hid, eid in (("h1", "light.living"), ("h2", "light.living"), ("h3", "light.hall")):
+        h = Habit(id=hid, kind="time", entity_id=eid, to_state="on", day_class="weekday", support_days=8,
+                  observed_days=10, confidence=0.8, minute=1110.0, spread=5.0,
+                  backtest={"hits": 8, "fired": 8, "precision": 1.0}, description=hid)
+        brain.store.put_item("habit", hid, h.to_dict(), status="new")
+    rid = await brain.propose("h1")
+    msg = await brain.approvals.decide(rid, "never")
+    assert "nu mai propun" in msg
+    assert brain.store.get("habit_ignore") == ["light.living"]
+    assert {brain.store.item("habit", x)["status"] for x in ("h1", "h2")} == {"rejected"}
+    assert brain.store.item("habit", "h3")["status"] == "new"
+    brain.habit_mode = "off"
+    await brain.learn()
+    assert brain.store.item("habit", "h3")["status"] == "rejected"
+    assert not [a for a in brain.approvals.pending() if a["kind"] == "automation"]
 
 
 async def test_agent_proposes_action_needs_approval_and_guardrails_block(setup):
@@ -415,7 +437,7 @@ async def test_recorder_tags_origin(setup):
     await asyncio.sleep(0.1)
     brain.recorder.flush_pending(force=True)
     origins = [t[4] for t in brain.store.transitions(0, ["light.living"])]
-    assert origins == ["brain", "user"]
+    assert origins == ["brain", "user:razvan"]
 
 
 async def test_guard_survives_ha_restart_and_own_restart(setup):
@@ -757,3 +779,20 @@ def test_plain_speech_and_jarvis_sees_vatra_state(setup):
     brain.notifier.active["unavailable:light.a"] = Alert("unavailable:light.a", "Device unavailable", "")
     summary = brain.brain_summary()
     assert "1 entități active" in summary or "1 active" in summary
+
+
+async def test_ignore_device_silences_guard_unusual_and_cleanup(setup):
+    fake, brain = setup
+    brain.context.load([{"entity_id": "switch.sous_vide", "device_id": "dev1", "platform": "tuya"},
+                        {"entity_id": "sensor.sous_vide_temp", "device_id": "dev1", "platform": "tuya"}],
+                       [{"id": "dev1", "name": "Sous Vide"}])
+    brain.guard.findings["unavailable:switch.sous_vide"] = object()
+    msg = brain.ignore_device(entity_id="sensor.sous_vide_temp")
+    assert "Sous Vide" in msg
+    assert brain.store.get("ignored_devices") == [{"key": "device:dev1", "name": "Sous Vide"}]
+    assert brain.guard.ignored("switch.sous_vide")                 # sibling entity too
+    assert brain.detector.ignored("sensor.sous_vide_temp", "range")
+    assert "unavailable:switch.sous_vide" not in brain.guard.findings
+    assert not [d for d in brain.cleanup.dead_now() if d["device_id"] == "dev1"]
+    brain.unignore_device("device:dev1")
+    assert not brain.guard.ignored("switch.sous_vide")

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import logging
+import secrets
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -39,7 +39,7 @@ def build_app(brain, allowed_ips: set[str] | None = INGRESS_IPS) -> web.Applicat
         # Panoul poate comanda dispozitive, deci acceptăm doar cereri venite prin ingress-ul HA.
         # Excepție: integrarea Vatra pentru Assist, care vine din HA cu codul secret.
         if req.path == "/api/conversation" and assist_token() and \
-                hmac.compare_digest(req.headers.get("X-Vatra-Token", "").encode(), assist_token().encode()):
+                secrets.compare_digest(req.headers.get("X-Vatra-Token", "").encode(), assist_token().encode()):
             return await handler(req)
         if allowed_ips is not None and req.remote not in allowed_ips:
             raise web.HTTPForbidden(text="Acces doar prin Home Assistant")
@@ -92,6 +92,10 @@ def build_app(brain, allowed_ips: set[str] | None = INGRESS_IPS) -> web.Applicat
             "findings": list(getattr(brain, "findings", {}).values()),
             "language": i18n.lang(),
             "languages": i18n.languages(),
+            "jarvis_prompt_chars": getattr(getattr(brain, "assistant", None), "last_prompt_chars", 0),
+            "habits": {"mode": getattr(brain, "habit_mode", "notify"),
+                       "machine": [ha.name(e) for e in getattr(getattr(brain, "miner", None), "machine_skipped", [])][:20],
+                       "ignored": len(brain.store.get("habit_ignore", [])) if store else 0},
             "explained": getattr(getattr(brain, "guard", None), "explained", {}),
             "notifications": {
                 "mode": brain.notifier.mode, "quiet_hours": brain.notifier.quiet,
@@ -137,6 +141,10 @@ def build_app(brain, allowed_ips: set[str] | None = INGRESS_IPS) -> web.Applicat
             "options": {"language": opts.get("language", "auto"),
                         "notify_services": opts.get("notify_services", []),
                         "persons": (opts.get("learning") or {}).get("persons", []),
+                        "habits": brain.habit_mode,
+                        "modes": (opts.get("modes") or {}).get("entities", []),
+                        "paperless_url": (opts.get("costs") or {}).get("paperless_url", ""),
+                        "paperless_token_set": bool((opts.get("costs") or {}).get("paperless_token")),
                         "site_context": opts.get("site_context", ""),
                         "assistant": {**ai, "has_key": has_key}},
             "detected": await setup_mod.detect(brain.ha),
@@ -257,8 +265,54 @@ def build_app(brain, allowed_ips: set[str] | None = INGRESS_IPS) -> web.Applicat
         return J({"ok": True})
 
     # ---------- obiceiuri ----------
+    async def ignore(req):
+        b = await req.json()
+        return J({"message": brain.ignore_device(entity_id=b.get("entity_id"), key=b.get("key"))})
+
+    async def ignored(_req):
+        return J(brain.store.get("ignored_devices", []))
+
+    async def unignore(req):
+        b = await req.json()
+        return J({"message": brain.unignore_device(b.get("key", ""))})
+
+    async def costs(req):
+        from datetime import date as _d
+        today = _d.today()
+        try:
+            start = _d.fromisoformat(req.query.get("start") or today.replace(day=1).isoformat())
+            end = _d.fromisoformat(req.query.get("end") or today.isoformat())
+        except ValueError:
+            return J({"error": "bad date"}, status=400)
+        if end < start:
+            start, end = end, start
+        await brain.costs.sync()
+        data = await brain.costs.period(start, end)
+        data["invoices"] = brain.costs.invoices()[:12]
+        data["paperless"] = brain.costs.enabled
+        data["month"] = brain.costs.month
+        return J(data)
+
+    async def costs_sync(_req):
+        n = await brain.costs.sync(force=True)
+        return J({"message": t("costs.synced", n=n)})
+
+    async def modes(_req):
+        await brain.modes.refresh()
+        return J({"entities": brain.modes.entities, "items": brain.modes.summary()})
+
     async def habits(_req):
         return J(brain.store.items("habit", limit=200))
+
+    async def habits_ignored(_req):
+        return J([{"entity_id": e, "name": brain.ha.name(e)} for e in brain.store.get("habit_ignore", [])])
+
+    async def habits_unignore(req):
+        eid = req.match_info["entity_id"]
+        left = [e for e in brain.store.get("habit_ignore", []) if e != eid]
+        brain.store.set("habit_ignore", left)
+        brain.miner.ignore_entities = set(left)
+        return J({"message": t("web.restored")})
 
     async def habit_action(req):
         hid, act = req.match_info["id"], req.match_info["action"]
@@ -269,6 +323,8 @@ def build_app(brain, allowed_ips: set[str] | None = INGRESS_IPS) -> web.Applicat
             return J({"message": await brain.create_automation(hid)})
         if act == "reject":
             return J({"message": await brain.reject_habit(hid)})
+        if act == "never":
+            return J({"message": await brain.never_for_entity(hid)})
         if act == "restore":
             brain.store.set_status("habit", hid, "new")
             return J({"message": t("web.restored")})
@@ -328,7 +384,15 @@ def build_app(brain, allowed_ips: set[str] | None = INGRESS_IPS) -> web.Applicat
     r.add_get("/api/weekly", weekly_get)
     r.add_post("/api/weekly/send", weekly_send)
     if hasattr(brain, "store"):
+        r.add_get("/api/modes", modes)
+        r.add_get("/api/costs", costs)
+        r.add_post("/api/ignore", ignore)
+        r.add_get("/api/ignored", ignored)
+        r.add_post("/api/unignore", unignore)
+        r.add_post("/api/costs/sync", costs_sync)
         r.add_get("/api/habits", habits)
+        r.add_get("/api/habits/ignored", habits_ignored)
+        r.add_post("/api/habits/ignored/{entity_id}/remove", habits_unignore)
         r.add_post("/api/habits/{id}/{action}", habit_action)
         r.add_post("/api/learn", relearn)
         r.add_get("/api/approvals", approvals)

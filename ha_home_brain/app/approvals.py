@@ -20,7 +20,8 @@ BLOCKED_SERVICES = {("homeassistant", "stop"), ("homeassistant", "restart"),
                     ("automation", "reload"), ("homeassistant", "update_entity"),
                     ("homeassistant", "reload_config_entry")}
 CRITICAL_SERVICES = {("lock", "unlock"), ("lock", "open"), ("valve", "open_valve"),
-                     ("alarm_control_panel", "alarm_disarm"), ("cover", "open_cover")}
+                     ("alarm_control_panel", "alarm_disarm"), ("cover", "open_cover"),
+                     ("cover", "toggle"), ("cover", "set_cover_position")}
 CRITICAL_WORDS = ("centrala", "central_heating", "boiler", "gaz", "gas", "pompa", "robinet",
                   "valve", "frigider", "refrigerator", "server", "nas", "proxmox", "truenas",
                   # italiano
@@ -72,7 +73,7 @@ class Guardrails:
             # homeassistant.turn_on/off/toggle pe o încuietoare/valvă/jaluzea = aceeași acțiune critică
             return "approve", t("safe.critical")
         if any(w in f"{entity_id} {name}".lower() for w in self.words):
-            return "approve", "dispozitiv important: cere mereu aprobare"
+            return "approve", t("safe.important")
         return "allowed", ""
 
 
@@ -133,7 +134,7 @@ class Approvals:
         handler = self.handlers.get(item["kind"])
         msg = await handler(item, decision) if handler else t("ap.nothing")
         status = {"ok": "done", "always": "done", "no": "rejected", "undo": "undone",
-                  "seen": "done", "mute": "rejected"}.get(decision, "done")
+                  "seen": "done", "mute": "rejected", "never": "rejected"}.get(decision, "done")
         self.store.set_status("approval", rid, status)
         self.store.log("decizie", f"{item['title']}: {decision} – {msg}")
         return msg

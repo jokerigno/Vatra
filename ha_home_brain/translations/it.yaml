@@ -1,7 +1,7 @@
 configuration:
   language:
     name: Lingua
-    description: "Lingua di notifiche, pannello (predefinita) e AI. auto = come Home Assistant se Vatra ha quella lingua, altrimenti inglese. Disponibili: English, Română, Italiano, Magyar (in corso)."
+    description: 'Lingua di notifiche, pannello (predefinita) e AI. auto = come Home Assistant se Vatra ha quella lingua, altrimenti inglese. Disponibili: English, Română, Italiano, Magyar, Español.'
   log_level:
     name: Livello di log
   time_zone:
@@ -16,16 +16,36 @@ configuration:
   ntfy_url:
     name: URL del topic ntfy
     description: Facoltativo. Manda gli avvisi anche a questo topic ntfy.
+  costs:
+    name: Bollette e costi
+    description: Collegamento a Paperless-ngx per leggere le tue bollette (Configurazione → 7).
+    fields:
+      paperless_url:
+        name: URL di Paperless
+        description: es. http://192.168.1.200:8010
+      paperless_token:
+        name: Token API di Paperless
+        description: Paperless → profilo → token di autenticazione API.
+  modes:
+    name: Modalità da osservare
+    description: 'Le tue entità di modalità (input_select / select…) che Vatra osserva senza modificarle: tempo in ogni modalità, avvisi quando una modalità cambia insolitamente spesso o dura insolitamente a lungo. Più facile sceglierle nel pannello (Configurazione → 6).'
+    fields:
+      entities:
+        name: Modalità da osservare
+        description: 'Le tue entità di modalità (input_select / select…) che Vatra osserva senza modificarle: tempo in ogni modalità, avvisi quando una modalità cambia insolitamente spesso o dura insolitamente a lungo. Più facile sceglierle nel pannello (Configurazione → 6).'
+      alerts:
+        name: Avvisi sulle modalità
+        description: Manda un avviso quando una modalità oscilla o resta bloccata.
   notifications:
     name: Notifiche
     description: Quanto Vatra scrive sul telefono. Nel pannello si vede sempre tutto.
     fields:
       mode:
         name: Modalità
-        description: "smart = critici subito, il resto raggruppato; all = tutto subito (comportamento vecchio); critical_only = solo i critici."
+        description: smart = critici subito, il resto raggruppato; all = tutto subito (comportamento vecchio); critical_only = solo i critici.
       quiet_hours:
         name: Ore di silenzio
-        description: "es. 22-7. In questo intervallo partono solo gli avvisi critici; le approvazioni aspettano il mattino."
+        description: es. 22-7. In questo intervallo partono solo gli avvisi critici; le approvazioni aspettano il mattino.
       max_per_day:
         name: Messaggi raggruppati al giorno
         description: Massimo di messaggi non critici al giorno. Oltre, gli avvisi restano nel pannello.
@@ -76,6 +96,12 @@ configuration:
       min_confidence:
         name: Affidabilità minima
         description: Quota di giorni in cui l'abitudine deve comparire (0.6 = 60 %).
+      proposals:
+        name: Suggerimenti di abitudini
+        description: notify = le abitudini forti arrivano sul telefono come proposte di automazione; panel = compaiono solo nella scheda Abitudini; off = nessun apprendimento di abitudini (per chi scrive da sé le proprie automazioni).
+      ignore_users:
+        name: Utenti da ignorare
+        description: Utenti di Home Assistant (nome o ID) le cui azioni non sono abitudini – es. l'utente con cui accede un agente AI, Node-RED o uno script. Gli utenti di sistema sono sempre ignorati.
       propose_automations:
         name: Proponi automazioni
         description: Manda al telefono le abitudini più solide come proposte di automazione.
@@ -188,7 +214,7 @@ configuration:
     fields:
       backend:
         name: Tipo di server AI
-        description: "ollama: API nativa di Ollama. openai: qualsiasi server compatibile OpenAI (LM Studio, llama.cpp, vLLM, LocalAI…)."
+        description: 'ollama: API nativa di Ollama. openai: qualsiasi server compatibile OpenAI (LM Studio, llama.cpp, vLLM, LocalAI…).'
       ollama_url:
         name: URL di Ollama
         description: es. http://192.168.1.50:11434. Lascia vuoto per disattivare le funzioni AI.
@@ -208,3 +234,12 @@ configuration:
       num_ctx:
         name: Dimensione del contesto
         description: Tienila uguale a quella dell'integrazione Ollama in HA, così il modello non viene ricaricato.
+      agents_pause_minutes:
+        name: Pausa degli agenti durante una conversazione (min)
+        description: Gli agenti in background aspettano questo tempo dopo la tua ultima domanda a Jarvis, così non spingono la conversazione fuori dalla cache del prompt del server AI. 0 = non aspettare mai.
+      extra_body:
+        name: Campi extra della richiesta (JSON)
+        description: 'Solo per il tipo compatibile OpenAI. Inviati con ogni richiesta, es. {"chat_template_kwargs": {"enable_thinking": false}} perché un modello che ragiona (Qwen3) risponda senza ragionare prima.'
+      json_mode:
+        name: Forza risposte JSON
+        description: Invia response_format=json_object (server compatibili OpenAI). Spegnilo se il tuo server salta la cache del prompt o fallisce con il guided decoding – Vatra capisce anche le risposte semplici.
