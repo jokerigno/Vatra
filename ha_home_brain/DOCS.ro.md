@@ -21,7 +21,7 @@ add-on-ul. Opțiunile avansate rămân în tab-ul Configuration.
 ## Limba
 
 `language: auto` (implicit) urmează Home Assistant dacă Vatra are limba respectivă, altfel engleză.
-Poți forța `en`, `ro` sau `hu` (maghiara e în curs de traducere; textele lipsă apar în engleză).
+Poți forța `en`, `ro`, `hu` sau `es`.
 De ea depind notificările, rezumatul de seară, butoanele de aprobare și limba agenților AI. Panoul
 pornește în aceeași limbă și are un selector de limbă, ținut minte pe fiecare browser/telefon. Jarvis răspunde în limba în care îi scrii.
 
@@ -47,6 +47,14 @@ pornește în aceeași limbă și are un selector de limbă, ținut minte pe fie
 - Obiceiurile puternice ți le trimite pe telefon (cel mult `max_proposals_per_day` pe zi) cu
   **Creează** / **Nu e obicei**. Restul le găsești în tab-ul *Obiceiuri*.
 - Automatizările create au id-ul `home_brain_…` și se pot anula din *Jurnal*.
+- **Nu e obicei:** ce se schimbă la exact aceeași oră în fiecare zi (un program din dispozitiv,
+  Node-RED, alt sistem) sau după exact aceeași întârziere – un om nu face asta niciodată. Schimbările
+  făcute de utilizatorii de sistem ai Home Assistant sunt ignorate și ele; utilizatorul cu care se
+  conectează un agent AI sau un script îl treci în `learning.ignore_users`.
+- **Niciodată pentru dispozitivul ăsta** scoate un dispozitiv din învățarea obiceiurilor (îl poți
+  include din nou din tabul *Obiceiuri*).
+- **Sugestii de obiceiuri** (Configurare sau `learning.proposals`): `notify` (implicit), `panel` – doar
+  în tabul *Obiceiuri*, fără notificări – sau `off` dacă îți scrii singur automatizările.
 
 ## Neobișnuit (fără listă de dispozitive)
 
@@ -90,7 +98,7 @@ notifications:
 ## Voce (Assist)
 
 Jarvis poate răspunde vocal prin Assist din Home Assistant. Instalezi mica integrare **Vatra (voice / Assist)** din
-HACS (custom repository `https://github.com/RazvanR1/Vatra`, categoria Integration), repornești Home Assistant,
+HACS (cauți **Vatra**; e în lista implicită HACS), repornești Home Assistant,
 confirmi **Vatra** descoperit în Setări → Dispozitive și servicii, apoi alegi **Vatra Jarvis** ca agent de
 conversație în Setări → Asistenți vocali. Detalii și adresa/codul pentru varianta manuală: panou → Configurare →
 Voce (Assist).
@@ -105,6 +113,39 @@ ore (implicit 24) sau când apeși **Pornește modul vacanță** în tab-ul Acas
 
 **M-am întors** îl oprește; revine la automat imediat ce ajunge cineva acasă. Există și ca
 `binary_sensor.vatra_vacation` (MQTT).
+
+## Ignorarea unui dispozitiv
+Un dispozitiv scos din priză mai tot timpul (un sous-vide) sau pur și simplu capricios: apasă **Ignoră
+dispozitivul** la alerta lui din panou. Vatra oprește alertele de offline și neobișnuite și propunerile de
+curățenie pentru tot dispozitivul. Dispozitivele ignorate apar în Configurare, de unde le poți include din
+nou. Pentru tipare, `guard.ignore` și `unusual.ignore` acceptă wildcard-uri, de ex. `"*sous_vide*"`.
+
+## Monitor de moduri
+Pentru sistemele făcute de tine – încălzire cu moduri eco / hybrid / gaz / boost, modul unei pompe de
+căldură, al alarmei. Alegi entitățile din **Configurare → 6** (sau `modes.entities`). Vatra doar le
+**urmărește**, nu le schimbă niciodată:
+- cât timp a stat în fiecare mod azi și în ultimele 7 zile (tabul *Acasă*, raportul săptămânal, Jarvis);
+- o alertă când un mod comută mult mai des decât de obicei în ultima oră (un prag sau un senzor care
+  oscilează) sau când un mod durează de 1,5× mai mult decât cea mai lungă perioadă din ultimele două săptămâni.
+
+Statisticile vin din istoricul Home Assistant, deci sunt acolo de la prima pornire; alertele încep
+după 3 zile de istoric. `modes.alerts: false` păstrează doar statisticile.
+
+## Costuri
+Tabul *Costuri* arată cât a costat fiecare dispozitiv în orice perioadă alegi – luna asta, luna trecută sau
+exact perioada unei facturi – la prețul din **facturile tale reale**:
+- **Curent:** Vatra citește facturile de utilități din **Paperless-ngx** (Configurare → 7: URL și token API).
+  Perioada de facturare, kWh și suma cu TVA (fără solduri vechi sau penalități) sunt citite din textul OCR;
+  facturile românești ca Hidroelectrica după reguli, altele cu AI-ul, dacă ai configurat unul.
+- **Gaz:** din integrarea **E·ON România** – sumele facturate și m³ lunari, medie pe ultimele 12 facturi
+  (cu convenție de consum, lunile luate separat sunt estimări).
+- **Consumul** vine din dispozitivele din panoul Energie al Home Assistant. Când alegi perioada unei facturi,
+  Vatra arată și cât din kWh facturați explică dispozitivele tale măsurate.
+- **Luna asta:** costul de până acum și estimarea pe toată luna (tabul Costuri, raportul săptămânal), și ca senzori
+  pentru dashboard: *Cost luna asta*, *Estimare cost luna asta*, *Preț curent*, *Preț gaz*.
+- **Factură nouă:** când apare o factură nouă de curent în Paperless primești o notificare cu suma, kWh,
+  diferența pe zi și pe kWh față de factura anterioară și dispozitivul care a consumat cel mai mult.
+- **Jarvis** știe toate astea: „cât m-a costat serverul luna asta?”, „cât o să coste luna asta?”.
 
 ## Raport săptămânal
 
@@ -162,12 +203,23 @@ assistant:
   # Cloud (opțional, cu cheie API): OpenAI https://api.openai.com/v1 · Claude https://api.anthropic.com/v1
   model: "qwen3.5:9b"
   num_ctx: 8192        # Ollama: același ca integrarea Ollama din HA, ca modelul să nu se reîncarce
+  # extra_body: '{"chat_template_kwargs": {"enable_thinking": false}}'   # tip OpenAI: modelele care „gândesc” răspund mai repede
 agents:
   agents_interval_hours: 6
   quiet_hours: "23-7"  # agenții nu rulează analize zgomotoase noaptea
 ```
 
 Paznicul (dispozitive indisponibile, baterii) și Jarvis (chat) funcționează ca înainte.
+
+## Răspunsuri mai rapide cu servere AI locale
+Cererea lui Jarvis e construită ca serverul AI să-și poată refolosi cache-ul de prompt: instrucțiunile, notițele
+Vatra și starea casei vin primele (dispozitivele pe poziții fixe, măsurătorile la final), apoi conversația și
+întrebarea. Între două întrebări diferă doar valorile care s-au schimbat.
+- Serverele care refolosesc orice prefix comun (Ollama, llama.cpp, vLLM) nu au nevoie de nimic.
+- **Strata** reia doar de la un checkpoint păstrat: pune la `assistant.extra_body`
+  `{"strata_prefix": {"tokens": 2000}}` (mulțumiri @anilv26 – 9,7 s → 5,6 s).
+- Dacă serverul tău dă erori sau nu-și folosește cache-ul când primește `response_format`, oprește `assistant.json_mode`.
+- Agenții din fundal așteaptă cât vorbești cu Jarvis (`assistant.agents_pause_minutes`).
 
 ## Securitate
 

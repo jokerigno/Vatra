@@ -30,6 +30,8 @@ from .assist import AssistDiscovery
 from .cleanup import Cleanup
 from .mqtt import MQTTBridge
 from .vacation import QUIET_KINDS, Vacation
+from .costs import Costs
+from .modes import ModeWatch
 from .weekly import WeeklyReport
 from .setup import Supervisor
 from .store import Store
@@ -54,12 +56,16 @@ class Brain:
                                  cfg=ncfg, tz=self.tz, store=self.store)
         self.context = HomeContext(self.ha)
         self.guard = Guard(self.ha, self.notifier, opts.get("guard", {}), self.store, self.context)
-        self.automations = Automations(self.ha, self.notifier, opts)
+        self.automations = Automations(self.ha, self.notifier, opts, self.store)
         self.recorder = Recorder(self.ha, self.store, opts.get("learning", {}))
         learn = opts.get("learning", {})
         self.persons = [p for p in learn.get("persons", []) if p]
         self.learning_enabled = bool(learn.get("enabled", True))
         self.auto_propose = bool(learn.get("propose_automations", True))
+        # notify = proposals reach the phone; panel = only in the Habits tab; off = no habit learning
+        mode = (learn.get("proposals") or "").lower()
+        self.habit_mode = mode if mode in ("notify", "panel", "off") else ("notify" if self.auto_propose else "panel")
+        self.ignore_users_opt = [u.strip() for u in learn.get("ignore_users", []) if isinstance(u, str) and u.strip()]
         self.max_proposals_per_day = int(learn.get("max_proposals_per_day", 2))
         self.miner = HabitMiner(self.tz, self.persons,
                                 min_support=int(learn.get("min_support_days", 4)),
@@ -67,6 +73,7 @@ class Brain:
         self.detector = Detector(self.ha, opts.get("unusual", {}), self.tz, self.persons, self.context)
         self.max_finding_push = int(opts.get("unusual", {}).get("max_push_per_day", 5))
         self.detector.muted = set(self.store.get("muted", []))
+        self.context.ignored = {d["key"] for d in self.store.get("ignored_devices", [])}
         self.detector.dwell_factor = self.store.get("dwell_factor", {})
         self.llm = LLM(opts.get("assistant", {}))
         self.supervisor = Supervisor()
@@ -77,6 +84,9 @@ class Brain:
         self.agents.extra_digest = self.digest_lines
         self.assistant = Assistant(self.ha, self.llm, opts.get("assistant", {}), self.approvals,
                                    site, self.brain_summary)
+        self.assistant.context = self.context
+        pause = 60 * float((opts.get("assistant") or {}).get("agents_pause_minutes", 10))
+        self.agents.busy = lambda: time.time() - self.assistant.last_ask < pause
         self.approvals.on("action", self.approvals.handle_action)
         self.approvals.on("undo", self.approvals.handle_undo)
         self.approvals.on("automation", self._decide_habit)
@@ -84,8 +94,14 @@ class Brain:
         self.vacation = Vacation(self.ha, self.store, self.persons, self.tz, opts.get("vacation", {}))
         self.cleanup = Cleanup(self.ha, self.store, self.context, self.approvals, opts.get("cleanup", {}))
         self.approvals.on("cleanup", self.cleanup.handle)
+        self.approvals.on("invoice", self._seen)
         self.approvals.undo_handlers["cleanup"] = self.cleanup.undo
         self.weekly = WeeklyReport(self, opts)
+        self.modes = ModeWatch(self.ha, self.store, self.notifier, self.tz, opts.get("modes", {}))
+        self.ha.on_state_change(self._mode_change)
+        self.costs = Costs(self.ha, self.llm, self.store, self.tz, opts.get("costs", {}))
+        self.costs.on_new_invoice = self._new_invoice
+        self._month_at = 0.0
         self.assist = AssistDiscovery(self, self.supervisor)
         self.mqtt = MQTTBridge(self, self.supervisor, os.environ.get("VATRA_VERSION", ""),
                                enabled=bool(opts.get("mqtt_entities", True)))
@@ -120,7 +136,17 @@ class Brain:
         await self.context.refresh()
         self.guard.learn_patterns(transitions)
         self.miner.skip_days = self.vacation.days()
-        habits = self.miner.mine(transitions, self.names())
+        self.miner.ignore_users = await self._ignored_users()
+        self.miner.ignore_entities = set(self.store.get("habit_ignore", []))
+        if self.habit_mode == "off":
+            self._withdraw_habit_proposals()
+            habits = []
+        else:
+            habits = self.miner.mine(transitions, self.names())
+            if self.miner.machine_skipped:
+                log.info("Habits: %d entities skipped (changed at the exact same time every day – "
+                         "a schedule, not a person): %s", len(self.miner.machine_skipped),
+                         ", ".join(self.miner.machine_skipped[:10]))
         try:
             index = automation_index(await self.ha.automation_configs())
         except Exception as err:  # noqa: BLE001
@@ -138,9 +164,96 @@ class Brain:
         self.last_learning = time.time()
         self.store.log("învățare", t("main.learned", n=len(habits),
                                      covered=sum(1 for h in habits if h.covered_by), tr=len(transitions)))
-        if self.auto_propose:
+        if self.habit_mode == "notify":
             await self._propose_strong(habits)
         return habits
+
+    async def _ignored_users(self) -> set[str]:
+        """HA users whose actions are not human habits: system users (Supervisor, cloud…) and the
+        names/IDs from `learning.ignore_users` (e.g. the user an AI agent or a script logs in with)."""
+        wanted = {u.lower() for u in self.ignore_users_opt}
+        out = set(self.ignore_users_opt)
+        try:
+            users = await self.ha.ws({"type": "config/auth/list"}) or []
+        except Exception as err:  # noqa: BLE001 – not admin / older HA: use the IDs as written
+            log.debug("Users list not available: %s", err)
+            return out
+        for u in users:
+            names = {str(u.get(k) or "").lower() for k in ("name", "username", "id")} - {""}
+            if u.get("system_generated") or names & wanted:
+                out.add(u.get("id"))
+        return out - {None}
+
+    def _withdraw_habit_proposals(self) -> None:
+        for a in self.approvals.pending():
+            if a.get("kind") == "automation":
+                self.store.set_status("approval", a["id"], "resolved")
+        for h in self.store.items("habit", ("new", "proposed"), 500):
+            self.store.set_status("habit", h["id"], "rejected")
+
+    async def _seen(self, _item, _decision) -> str:
+        return "OK"
+
+    async def _new_invoice(self, inv: dict, cmp: dict) -> None:
+        """A new invoice in Paperless: amount, kWh, and how it compares with the previous one."""
+        lines = [t("inv.msg", total=f"{inv['total']:.2f}", qty=f"{inv['quantity']:.0f}", unit=inv["unit"],
+                   price=f"{inv['price']:.3f}", start=inv["period_start"], end=inv["period_end"])]
+        if cmp.get("day_change") is not None:
+            lines.append(t("inv.day_up" if cmp["day_change"] > 0 else "inv.day_down", pct=abs(cmp["day_change"])))
+        if cmp.get("price_change"):
+            lines.append(t("inv.price_change", pct=f"{cmp['price_change']:+d}"))
+        if cmp.get("top") and cmp["top"].get("lei") is not None:
+            lines.append(t("inv.top", name=cmp["top"]["name"], lei=f"{cmp['top']['lei']:.2f}", kwh=f"{cmp['top']['kwh']:.0f}"))
+        await self.approvals.ask("invoice", str(inv.get("doc_id")), t("inv.title", supplier=inv["supplier"]),
+                                 " ".join(lines), {"doc_id": inv.get("doc_id")}, buttons=[("seen", "OK")], notify=True)
+
+    def ignore_device(self, entity_id: str | None = None, key: str | None = None) -> str:
+        """'Ignore this device': no offline / unusual alerts and no clean-up proposals for it."""
+        if not key and entity_id:
+            key, name = self.context.group_of(entity_id)
+        else:
+            name = next((d["name"] for d in self.store.get("ignored_devices", []) if d["key"] == key), key or "")
+            if key and key.startswith("device:"):
+                name = self.context.device_name.get(key[7:], name)
+        if not key:
+            return "—"
+        items = [d for d in self.store.get("ignored_devices", []) if d["key"] != key] + [{"key": key, "name": name}]
+        self.store.set("ignored_devices", items)
+        self.context.ignored = {d["key"] for d in items}
+        # Forget what is already raised for it.
+        for k in list(self.guard.findings):
+            eid = k.partition(":")[2]
+            if eid and self.context.is_ignored(eid):
+                self.guard.findings.pop(k, None)
+        if key.startswith("device:"):
+            for a in self.approvals.pending():
+                if a.get("kind") == "cleanup" and a["payload"].get("device_id") == key[7:]:
+                    self.store.set_status("approval", a["id"], "resolved")
+        self.store.log("ignore", t("main.ignored", name=name))
+        return t("main.ignored", name=name)
+
+    def unignore_device(self, key: str) -> str:
+        items = [d for d in self.store.get("ignored_devices", []) if d["key"] != key]
+        self.store.set("ignored_devices", items)
+        self.context.ignored = {d["key"] for d in items}
+        return t("web.restored")
+
+    async def never_for_entity(self, habit_id: str) -> str:
+        """'Don't propose this device again': all its habits go away, now and in the future."""
+        item = self.store.item("habit", habit_id)
+        if not item:
+            return t("main.habit_gone")
+        eid = item["entity_id"]
+        ignored = set(self.store.get("habit_ignore", [])) | {eid}
+        self.store.set("habit_ignore", sorted(ignored))
+        self.miner.ignore_entities = ignored
+        for h in self.store.items("habit", ("new", "proposed"), 500):
+            if h.get("entity_id") == eid:
+                self.store.set_status("habit", h["id"], "rejected")
+        for a in self.approvals.pending():
+            if a.get("kind") == "automation" and (self.store.item("habit", a["payload"].get("habit_id")) or {}).get("entity_id") == eid:
+                self.store.set_status("approval", a["id"], "resolved")
+        return t("main.never_entity", name=self.ha.name(eid))
 
     def _strong(self, h: Habit) -> bool:
         return (not h.covered_by and h.confidence >= 0.75 and h.support_days >= 5
@@ -167,7 +280,8 @@ class Brain:
             "automation", habit_id, t("main.habit_title"),
             t("main.habit_msg", desc=item['description'], hits=bt.get('hits'), fired=bt.get('fired')),
             {"habit_id": habit_id},
-            buttons=[("ok", t("btn.create")), ("no", t("btn.not_habit"))], notify=notify)
+            buttons=[("ok", t("btn.create")), ("no", t("btn.not_habit")), ("never", t("btn.never_entity"))],
+            notify=notify)
         self.store.set_status("habit", habit_id, "proposed")
         return rid
 
@@ -196,6 +310,8 @@ class Brain:
             return await self.create_automation(hid)
         if decision == "no":
             return await self.reject_habit(hid)
+        if decision == "never":
+            return await self.never_for_entity(hid)
         return "—"
 
     # ---------- neobișnuit ----------
@@ -210,11 +326,12 @@ class Brain:
                                      t("vac.alert_msg", name=name),
                                      {"key": f"vacation:{eid}", "kind": "vacation", "entity_id": eid, "tier": FAULT},
                                      buttons=[("seen", t("btn.seen"))], notify=True, level="critical")
-        found = {f.key: f for f in self.detector.check(recent)
-                 if not (away and f.kind in QUIET_KINDS and f.level != "critical")}
         now = time.time()
-        new = [f for k, f in found.items()
-               if k not in self.findings and self.store.get(f"snooze:{k}", 0) <= now]
+        # a finding marked "seen" stays out of the panel and the digest for 24 h
+        found = {f.key: f for f in self.detector.check(recent)
+                 if not (away and f.kind in QUIET_KINDS and f.level != "critical")
+                 and self.store.get(f"snooze:{f.key}", 0) <= now}
+        new = [f for k, f in found.items() if k not in self.findings]
         today = datetime.now(self.tz).date().isoformat()
         pushed = self.store.get(f"finding_push:{today}", 0)
         for f in new:
@@ -268,6 +385,7 @@ class Brain:
     async def _decide_finding(self, item: dict, decision: str) -> str:
         p = item["payload"]
         key, eid, kind = p["key"], p["entity_id"], p["kind"]
+        self.findings.pop(key, None)
         if decision == "mute":
             self.detector.muted.add(f"{eid}:{kind}")
             self.store.set("muted", sorted(self.detector.muted))
@@ -282,6 +400,9 @@ class Brain:
     # ---------- rezumat pentru Jarvis ----------
     def brain_summary(self) -> str:
         lines = []
+        prices = self.costs.summary_line()   # first: it must survive the length limit
+        if prices:
+            lines.append(f"- {prices}")
         active = list(self.notifier.active.values())
         if active:
             groups = self.guard.group(active)
@@ -303,6 +424,8 @@ class Brain:
         lines += [f"- {f['message']}" for f in list(self.findings.values())[:5]]
         lines += [f"- {i['agent_name']}: {i['title']}" for i in self.agents.insights(5)]
         lines += [f"- {t('main.habit')}: {h['description']}" for h in self.store.items("habit", ("new", "proposed", "created"), 5)]
+        if self.modes.entities:
+            lines += [f"- {x}" for x in self.modes.context().splitlines()]
         return "\n".join(lines)
 
     # ---------- bucle ----------
@@ -324,9 +447,29 @@ class Brain:
                 log.exception("Cleanup scan failed")
             await asyncio.sleep(6 * 3600)
 
+    async def _mode_change(self, entity_id, _old, new, _origin) -> None:
+        if new is not None and entity_id in self.modes.entities:
+            self.modes.on_change(entity_id, new.get("state"))
+
     async def unusual_loop(self) -> None:
         while True:
             await asyncio.sleep(300)
+            if self.costs.enabled:
+                try:
+                    await self.costs.sync()
+                except Exception:  # noqa: BLE001
+                    log.exception("Invoice sync failed")
+            if time.time() - self._month_at > 1800 and self.ha.connected.is_set():
+                self._month_at = time.time()
+                try:
+                    await self.costs.refresh_month()
+                except Exception:  # noqa: BLE001
+                    log.exception("Month cost failed")
+            if self.modes.entities and self.ha.connected.is_set():
+                try:
+                    await self.modes.check()
+                except Exception:  # noqa: BLE001
+                    log.exception("Mode monitor failed")
             if self.detector.base is not None and self.ha.connected.is_set():
                 try:
                     await self.check_unusual()
